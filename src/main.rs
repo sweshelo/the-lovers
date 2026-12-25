@@ -1,6 +1,8 @@
 //! verify <対局ファイル>...  : TS 版が書き出した対局を 1 手ずつ再生し、状態が一致するか確かめる
 //! bench <秒> <スレッド> <inline|tape> [デッキ.json]
 //!                          : ランダム対ランダムのスループットを測る
+//! digest <試合数> <seed> [デッキ.json]
+//!                          : 決まった対局を行い、全手の盤面のハッシュを出す。高速化の前後で挙動が同じか確かめる
 //! ported                   : 効果を移植済みのカード ID を並べる
 
 use std::collections::BTreeSet;
@@ -17,12 +19,13 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("verify") => verify(&db, &args[1..]),
         Some("bench") => bench(&db, &args[1..]),
+        Some("digest") => digest(&db, &args[1..]),
         Some("ported") => {
             let ids: BTreeSet<&str> = the_lovers::cards::all().iter().map(|d| d.id).collect();
             ids.iter().for_each(|id| println!("{id}"));
         }
         _ => {
-            eprintln!("使い方: the-lovers <verify|bench|ported> ...");
+            eprintln!("使い方: the-lovers <verify|bench|digest|ported> ...");
             std::process::exit(2);
         }
     }
@@ -63,7 +66,13 @@ fn bench(db: &Db, args: &[String]) {
     let started = Instant::now();
     let totals = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..threads)
-            .map(|i| scope.spawn(move || play_for(db, limit, i as u64 + 1, tape, decks)))
+            .map(|i| {
+                scope.spawn(move || {
+                    let started = Instant::now();
+                    let more = |_| started.elapsed() < limit;
+                    play(db, more, i as u64 + 1, tape, decks, |_| {})
+                })
+            })
             .collect();
         workers
             .into_iter()
@@ -136,7 +145,66 @@ fn read_decks(db: &Db, path: &str) -> Vec<Deck> {
     decks
 }
 
-fn play_for(db: &Db, limit: Duration, seed: u64, tape: bool, decks: &[Deck]) -> Totals {
+fn digest(db: &Db, args: &[String]) {
+    let games: u64 = args[0].parse().unwrap();
+    let seed = args[1].parse().unwrap();
+    let decks = args.get(2).map_or(Vec::new(), |path| read_decks(db, path));
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let totals = play(
+        db,
+        |n| n < games,
+        seed,
+        false,
+        &decks,
+        |state| {
+            let mut add = |value: u32| hash = (hash ^ value as u64).wrapping_mul(0x100_0000_01b3);
+            add(state.turn as u32);
+            for player in &state.players {
+                add(player.life as u32);
+                add(player.cp as u32);
+                add(player.gauge.to_bits());
+                add(player.purple as u32);
+            }
+            for uid in 0..CARDS as u8 {
+                let card = state.card(uid);
+                if card.zone == Zone::Nowhere {
+                    continue;
+                }
+                add(u32::from_le_bytes([
+                    uid,
+                    card.zone as u8,
+                    card.lv as u8,
+                    card.active as u8,
+                ]));
+                add(card.bp.to_bits());
+                add((card.catalog as u32) << 16 | card.birth as u32);
+                for delta in state.deltas(uid) {
+                    add(delta.value.to_bits());
+                    add(u32::from_le_bytes([
+                        delta.event as u8,
+                        delta.count as u8,
+                        delta.source,
+                        delta.code,
+                    ]));
+                }
+            }
+        },
+    );
+    println!(
+        "{hash:016x} {} 試合 {} 判断",
+        totals.games, totals.decisions
+    );
+}
+
+/// `more(試合数)` が真の間ランダム対ランダムで遊び、操作のたびに盤面を `observe` に渡す
+fn play(
+    db: &Db,
+    more: impl Fn(u64) -> bool,
+    seed: u64,
+    tape: bool,
+    decks: &[Deck],
+    mut observe: impl FnMut(&State),
+) -> Totals {
     let pool = |kind: Kind| -> Vec<u16> {
         (0..db.cards.len() as u16)
             .filter(|&i| db.cards[i as usize].kind == kind && db.cards[i as usize].ported)
@@ -154,8 +222,7 @@ fn play_for(db: &Db, limit: Duration, seed: u64, tape: bool, decks: &[Deck]) -> 
     let mut policy = Rng(seed);
     let mut totals = Totals::default();
     let mut actions = Vec::new();
-    let started = Instant::now();
-    while started.elapsed() < limit {
+    while more(totals.games) {
         let mut deck = || {
             let (mut cards, jokers) = if decks.is_empty() {
                 let mut take = |from: &[u16], n: usize| -> Vec<u16> {
@@ -203,6 +270,7 @@ fn play_for(db: &Db, limit: Duration, seed: u64, tape: bool, decks: &[Deck]) -> 
             } else {
                 let _ = Game::new(&mut state, db, &mut agent).act(action);
             }
+            observe(&state);
         }
         totals.games += 1;
         totals.decisions += agent.decisions;

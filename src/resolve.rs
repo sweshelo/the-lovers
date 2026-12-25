@@ -16,8 +16,29 @@ impl Game<'_> {
         })
     }
 
-    /// フィールド効果と手札効果を盤面に反映する
+    /// フィールド効果と手札効果を盤面に反映する。
+    /// どの効果も盤面だけで決まるので、何も変えずに終わったら、次に盤面が変わるまで省ける
     fn field_effects(&mut self, stack: &mut Stack) -> Flow {
+        if self.state.settled() {
+            if cfg!(debug_assertions) {
+                let before = (self.state.version(), stack.children.len());
+                self.apply_field_effects(stack)?;
+                let after = (self.state.version(), stack.children.len());
+                assert_eq!(before, after, "省いたフィールド効果が盤面を変えた");
+            }
+            return Ok(());
+        }
+        let version = self.state.version();
+        self.apply_field_effects(stack)?;
+        if self.state.version() == version {
+            self.state.settle();
+        }
+        Ok(())
+    }
+
+    fn apply_field_effects(&mut self, stack: &mut Stack) -> Flow {
+        // 直前に BP を調べたときの盤面。そこから変わらず、尽きたユニットもいなければ調べ直さない
+        let mut healthy = None;
         for unit in self.units() {
             if let Some(effect) = self.info(unit).field {
                 if !self.has(unit, Keyword::沈黙) {
@@ -25,11 +46,17 @@ impl Game<'_> {
                 }
             }
             self.refresh(unit);
+            if healthy == Some(self.state.version()) {
+                continue;
+            }
+            let mut spent = false;
             for target in self.units() {
                 if self.bp(target) <= 0.0 && self.card(target).leaving.is_none() {
+                    spent = true;
                     self.destroy(stack, unit, target, Cause::Effect)?;
                 }
             }
+            healthy = (!spent).then(|| self.state.version());
         }
         for player in 0..2 {
             let Player { hand, trigger, .. } = *self.player(player);
@@ -46,11 +73,12 @@ impl Game<'_> {
     /// 動的な補正の値を計算し直す
     fn refresh(&mut self, uid: u8) {
         for i in 0..self.state.deltas(uid).len() {
-            if let Mod::DynamicBp(formula) | Mod::DynamicCost(formula) =
-                self.state.deltas(uid)[i].effect
-            {
+            let delta = self.state.deltas(uid)[i];
+            if let Mod::DynamicBp(formula) | Mod::DynamicCost(formula) = delta.effect {
                 let value = self.evaluate(formula, uid);
-                self.state.deltas_mut(uid)[i].value = value;
+                if value != delta.value {
+                    self.state.deltas_mut(uid)[i].value = value;
+                }
             }
         }
     }

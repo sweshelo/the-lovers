@@ -332,6 +332,9 @@ pub struct State {
     pub stacks: u16,
     born: u16,
     cursor: u8,
+    /// 盤面が変わるたびに増える番号と、常時効果をかけ直しても何も変わらないと分かっている番号
+    version: u32,
+    settled: u32,
     pub over: Option<GameOver>,
 }
 
@@ -357,6 +360,8 @@ impl Clone for State {
         self.stacks = source.stacks;
         self.born = source.born;
         self.cursor = source.cursor;
+        self.version = source.version;
+        self.settled = source.settled;
         self.over = source.over;
     }
 }
@@ -382,6 +387,8 @@ impl State {
             stacks: 0,
             born: 0,
             cursor: 0,
+            version: 1,
+            settled: 0,
             over: None,
         };
         for owner in 0..2 {
@@ -435,8 +442,29 @@ impl State {
         &self.cards[uid as usize]
     }
     pub fn card_mut(&mut self, uid: u8) -> &mut Card {
+        self.touch();
         &mut self.cards[uid as usize]
     }
+    pub fn player_mut(&mut self, index: u8) -> &mut Player {
+        self.touch();
+        &mut self.players[index as usize]
+    }
+
+    /// 盤面を直接書き換えたことを知らせる。`card_mut` などを通す場合は自動で呼ばれる
+    pub fn touch(&mut self) {
+        self.version = self.version.wrapping_add(1);
+    }
+    pub fn version(&self) -> u32 {
+        self.version
+    }
+    /// 今の盤面では、常時効果をかけ直しても何も変わらない
+    pub fn settled(&self) -> bool {
+        self.settled == self.version
+    }
+    pub fn settle(&mut self) {
+        self.settled = self.version;
+    }
+
     pub fn on_field(&self, uid: u8) -> bool {
         self.card(uid).zone == Zone::Field
     }
@@ -450,12 +478,14 @@ impl State {
         }
     }
     pub fn deltas_mut(&mut self, uid: u8) -> &mut [Delta] {
+        self.touch();
         match self.card(uid).slot {
             NONE => &mut [],
             slot => &mut self.deltas[slot as usize],
         }
     }
     pub fn push_delta(&mut self, uid: u8, delta: Delta) {
+        self.touch();
         let slot = match self.card(uid).slot {
             NONE => {
                 let slot = self.slots.trailing_ones() as u8;
@@ -473,18 +503,25 @@ impl State {
         }
         list.push(delta);
     }
+    /// `keep` が書き換えてよいのは `count` だけ
     pub fn retain_deltas(&mut self, uid: u8, keep: impl FnMut(&mut Delta) -> bool) {
         let slot = self.card(uid).slot;
         if slot != NONE {
-            self.deltas[slot as usize].retain(keep);
-            if self.deltas[slot as usize].is_empty() {
+            let list = &mut self.deltas[slot as usize];
+            let before = list.len();
+            list.retain(keep);
+            let after = list.len();
+            if after == 0 {
                 self.clear_deltas(uid);
+            } else if after != before {
+                self.touch();
             }
         }
     }
     pub fn clear_deltas(&mut self, uid: u8) {
-        let slot = std::mem::replace(&mut self.card_mut(uid).slot, NONE);
+        let slot = std::mem::replace(&mut self.cards[uid as usize].slot, NONE);
         if slot != NONE {
+            self.touch();
             self.slots &= !(1 << slot);
         }
     }

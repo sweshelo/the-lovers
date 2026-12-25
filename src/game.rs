@@ -112,7 +112,7 @@ impl<'a> Game<'a> {
         &self.state.players[index as usize]
     }
     pub fn player_mut(&mut self, index: u8) -> &mut Player {
-        &mut self.state.players[index as usize]
+        self.state.player_mut(index)
     }
     pub fn has(&self, uid: u8, keyword: Keyword) -> bool {
         self.state.has(uid, keyword)
@@ -299,6 +299,7 @@ impl<'a> Game<'a> {
             }
             Action::Begin => {
                 self.state.turn = 1;
+                self.state.touch();
                 return self.begin_turn();
             }
             Action::TriggerSet(uid) => {
@@ -364,6 +365,7 @@ impl<'a> Game<'a> {
 
     pub(crate) fn remember(&mut self, did: Did, uid: u8) {
         let card = *self.card(uid);
+        self.state.touch();
         if !self.state.histories.is_full() {
             self.state.histories.push(History {
                 did,
@@ -628,6 +630,7 @@ impl<'a> Game<'a> {
             return Err(Stop::GameOver);
         }
         self.state.turn += 1;
+        self.state.touch();
         self.begin_turn()
     }
 
@@ -649,6 +652,7 @@ impl<'a> Game<'a> {
             self.lift_restriction(uid);
         }
         self.state.histories.clear();
+        self.state.touch();
         self.push(Event::TurnStart, Ref::Player(player), Ref::None);
         self.resolve_pending()?;
         for uid in self.player(player).field {
