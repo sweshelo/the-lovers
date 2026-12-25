@@ -6,8 +6,52 @@ fn nephthys(c: &mut Ctx) -> Flow {
     Ok(())
 }
 
+fn call_kung_fu(c: &mut Ctx) -> Flow {
+    c.call("クンフーマスター")
+}
+
+fn toughen(c: &mut Ctx, unit: u8) -> Flow {
+    c.grant(unit, kw(破壊効果耐性).turn_end())?;
+    c.base_bp(unit, 1000.0)?;
+    Ok(())
+}
+
+/// 捨札にある、同じ種族でコストが同じか低いユニット
+fn kindred(c: &Ctx, unit: u8) -> Cards {
+    let Info { cost, species, .. } = *c.info(unit);
+    c.my_trash(|i| i.kind == Kind::Unit && i.cost <= cost && i.species & species != 0)
+}
+
+fn tiger(c: &mut Ctx) -> Flow {
+    let me = c.me;
+    if !c.allies(|g, u| u != me && g.is(u, 侍)).is_empty() && c.can_pick(Opponents) {
+        let target = c.pick(Opponents)?;
+        c.damage(target, 6000.0)?;
+    }
+    Ok(())
+}
+
+/// 自分のターンにまだユニットを出していなければ、手札のその属性のユニットのコスト -1
+fn first_unit_discount(c: &mut Ctx, color: u8) -> Flow {
+    let first = c.my_turn() && !c.did(true, Info::body);
+    c.mount(
+        0,
+        To::OwnsHand,
+        |c, u| first && c.info(u).color == color && c.info(u).body(),
+        |c, u, from| {
+            c.field_cost(u, -1, from);
+            Ok(())
+        },
+    )
+}
+
 pub fn cards() -> Vec<Def> {
     vec![
+        // 猛虎・信玄
+        card("2-1-003")
+            .on_self(Drive, tiger)
+            .on_self(Attack, tiger)
+            .on_self(Break, tiger),
         // 太陽神ラー
         card("2-1-005").on_self(Drive, |c| {
             if c.can_pick(Opponents) {
@@ -17,6 +61,36 @@ pub fn cards() -> Vec<Def> {
             }
             Ok(())
         }),
+        // ヤタガラス
+        card("2-1-006")
+            .on_self(Drive, |c| c.give(c.me, 加護))
+            .field(|c| {
+                c.mount(
+                    0,
+                    To::Owns,
+                    |c, u| c.is(u, 神獣),
+                    |c, u, from| c.field_bp(u, 1000.0, from),
+                )
+            }),
+        // 光速のカプリコーン
+        card("2-1-007")
+            .on_self(Drive, |c| {
+                let hand = c.mine().hand;
+                if !hand.is_empty() {
+                    let card = c.select(&hand)?;
+                    c.delete(card)?;
+                    c.fetch(|i| i.kind == Kind::Trigger)?;
+                }
+                Ok(())
+            })
+            .on_self(Overclock, |c| {
+                if c.can_pick(Owns) {
+                    let target = c.pick(Owns)?;
+                    c.base_bp(target, 2000.0)?;
+                    c.give(target, 加護)?;
+                }
+                Ok(())
+            }),
         // テンプルアーチャー
         card("2-1-008").on_self(Drive, |c| {
             let me = c.me;
@@ -84,6 +158,67 @@ pub fn cards() -> Vec<Def> {
                 }
                 Ok(())
             }),
+        // 雪娘セツカ
+        card("2-1-013")
+            .on_self(Drive, |c| {
+                if !c.mine().deck.is_empty() {
+                    let card = c.search()?;
+                    c.destroy(card)?;
+                }
+                Ok(())
+            })
+            .on_self(Overclock, |c| {
+                let trash = c.mine().trash;
+                if !trash.is_empty() {
+                    let card = c.select(&trash)?;
+                    c.relocate(card, Zone::Hand)?;
+                }
+                Ok(())
+            }),
+        // ブルーベリーガール
+        card("2-1-014")
+            .field(|c| first_unit_discount(c, BLUE))
+            .on_self(Drive, |c| {
+                let level = if c.lv(c.me) >= 2 { 2 } else { 3 };
+                if c.can_pick_if(OpponentsAny, |g, u| g.lv(u) >= level) {
+                    let target = c.pick_if(OpponentsAny, |g, u| g.lv(u) >= level)?;
+                    c.destroy(target)?;
+                }
+                Ok(())
+            }),
+        // 邪龍アポピス
+        card("2-1-015")
+            .on_self(Drive, |c| {
+                let me = c.me;
+                let units = c.allies(|_, u| u != me);
+                let Player { trash, deck, .. } = *c.mine();
+                if trash.is_empty() || c.mine().field.len() < 2 || deck.len() <= 10 {
+                    return Ok(());
+                }
+                for &card in &deck[..deck.len() - 10] {
+                    c.destroy(card)?;
+                }
+                for unit in units {
+                    c.destroy(unit)?;
+                }
+                if !units.is_empty() && c.mine().hand.len() < MAX_HAND {
+                    let trash = c.mine().trash;
+                    for card in c.random(&trash, units.len()) {
+                        if c.mine().hand.len() < MAX_HAND {
+                            c.relocate(card, Zone::Hand)?;
+                        }
+                    }
+                }
+                Ok(())
+            })
+            .on(Break, |c| {
+                if c.my_target().is_some() && c.can_pick(OpponentsAny) {
+                    let target = c.pick(OpponentsAny)?;
+                    c.give(target, 沈黙)?;
+                    c.g.death_counter(target, 1);
+                }
+                Ok(())
+            }),
         // ドリルマナティ
         card("2-1-017").on_self(Drive, |c| {
             let each = if c.lv(c.me) >= 2 { 2000.0 } else { 1000.0 };
@@ -91,6 +226,21 @@ pub fn cards() -> Vec<Def> {
             c.base_bp(c.me, units as f32 * each)?;
             Ok(())
         }),
+        // メロンガール
+        card("2-1-019")
+            .field(|c| first_unit_discount(c, GREEN))
+            .on_self(Drive, |c| {
+                let hand = c.mine().hand;
+                let first = c.lv(c.me) == 1;
+                if first && !hand.is_empty() {
+                    let card = c.select(&hand)?;
+                    c.destroy(card)?;
+                }
+                if !first || !hand.is_empty() {
+                    c.draw(1);
+                }
+                Ok(())
+            }),
         // 万物神アトゥム
         card("2-1-020")
             .on_self(Drive, |c| {
@@ -109,6 +259,39 @@ pub fn cards() -> Vec<Def> {
                     |_, _| true,
                     |c, u, from| c.dynamic_bp(u, Formula::FieldX500, from),
                 )
+            }),
+        // ダーク・ホーロー
+        card("2-1-022")
+            .on_self(Attack, |c| {
+                c.fetch(|i| i.kind == Kind::Intercept)?;
+                Ok(())
+            })
+            .on_self(Break, |c| {
+                c.fetch(|i| i.is(魔導士))?;
+                Ok(())
+            }),
+        // 隠秘のスコーピオ
+        card("2-1-023")
+            .on_self(Drive, |c| {
+                if c.room() > 0 && c.can_pick_if(OwnsAny, |g, u| g.is(u, 忍者)) {
+                    let target = c.pick_if(OwnsAny, |g, u| g.is(u, 忍者))?;
+                    c.copy(target)?;
+                }
+                Ok(())
+            })
+            .on(Break, |c| {
+                if c.my_target().is_some_and(|u| u != c.me && c.is(u, 忍者)) {
+                    c.purple(c.own(), 1);
+                }
+                Ok(())
+            }),
+        // グレープガール
+        card("2-1-025")
+            .field(|c| first_unit_discount(c, PURPLE))
+            .on_self(Drive, |c| {
+                let amount = if c.lv(c.me) >= 2 { 2 } else { 1 };
+                c.purple(c.own(), amount);
+                Ok(())
             }),
         // 豊麗神イシス
         card("2-1-026")
@@ -144,6 +327,60 @@ pub fn cards() -> Vec<Def> {
                 Ok(())
             },
         ),
+        // 忍びの里
+        card("2-1-030").react(
+            Drive,
+            |c| {
+                let fits =
+                    |u| !c.is(u, 忍者) || c.room() > 0 && c.is_mine(u) && c.state.on_field(u);
+                c.by_me() && c.target().is_some_and(fits)
+            },
+            |c| {
+                let Some(target) = c.target() else {
+                    return Ok(());
+                };
+                if c.is(target, 忍者) {
+                    c.copy(target)?;
+                    c.bounce(target, Zone::Hand)
+                } else {
+                    c.fetch(|i| i.is(忍者))?;
+                    Ok(())
+                }
+            },
+        ),
+        // レトロゲーム
+        card("2-1-031").react(
+            Attack,
+            |c| {
+                let small = |i: &Info| i.kind == Kind::Unit && i.cost <= 1;
+                !c.by_me() && c.room() > 0 && !c.my_trash(small).is_empty()
+            },
+            |c| c.raise_dead(|i| i.kind == Kind::Unit && i.cost <= 1),
+        ),
+        // 再起への第一歩
+        card("2-1-032").react(
+            TurnStart,
+            |c| c.by_me() && c.mine().field.is_empty(),
+            |c| {
+                c.draw(2);
+                let extra = c.lv(c.me) as i32 - 1;
+                if extra > 0 {
+                    c.cp(c.own(), extra);
+                }
+                Ok(())
+            },
+        ),
+        // アイヴィーバインド
+        card("2-1-050").react(
+            Drive,
+            |c| c.their_target().is_some(),
+            |c| {
+                if let Some(target) = c.target() {
+                    c.base_bp(target, c.info(target).cost as f32 * -1500.0)?;
+                }
+                Ok(())
+            },
+        ),
         // 最後の一葉
         card("2-1-051").react(
             Drive,
@@ -154,6 +391,59 @@ pub fn cards() -> Vec<Def> {
                 Ok(())
             },
         ),
+        // クンフーマスター
+        card("2-1-054")
+            .react(TurnEnd, |c| !c.by_me() && c.room() > 0, call_kung_fu)
+            .react(Attack, |c| !c.by_me() && c.room() > 0, call_kung_fu),
+        // オーバードーズ
+        card("2-1-056").react(
+            Battle,
+            |c| c.my_fighter().is_some_and(|u| c.state.on_field(u)),
+            |c| {
+                if let Some(own) = c.my_fighter() {
+                    let purple = c.mine().purple as f32;
+                    c.turn_bp(own, purple * 4000.0)?;
+                    c.base_bp(own, purple * -2000.0)?;
+                }
+                Ok(())
+            },
+        ),
+        // 改造人機フランケンR
+        card("2-1-060")
+            .react(
+                TurnEnd,
+                |c| !c.by_me() && c.room() > 0,
+                |c| c.call("改造人機フランケンR"),
+            )
+            .react(
+                Attack,
+                |c| !c.by_me() && c.room() > 0,
+                |c| c.call("改造人機フランケンR"),
+            ),
+        // 戦線のヘカテー
+        card("2-1-103").on(Drive, |c| {
+            if c.their_target().is_some() && c.can_pick(Owns) && c.can_pick(Opponents) {
+                let targets = [c.pick(Owns)?, c.pick(Opponents)?];
+                for unit in targets {
+                    c.damage(unit, 1000.0)?;
+                }
+            }
+            Ok(())
+        }),
+        // ピヨビルダー
+        card("2-1-106")
+            .on_self(Drive, |c| {
+                c.fetch(|i| i.is(巨人))?;
+                toughen(c, c.me)
+            })
+            .on(Drive, |c| match c.my_target() {
+                Some(target)
+                    if target != c.me && c.state.on_field(target) && c.is(target, 巨人) =>
+                {
+                    toughen(c, target)
+                }
+                _ => Ok(()),
+            }),
         // 人参畑のミミ
         card("2-1-107")
             .on_self(Drive, |c| {
@@ -177,6 +467,63 @@ pub fn cards() -> Vec<Def> {
                     |c, u| c.is(u, 天使),
                     |c, u, from| c.field_bp(u, 1000.0, from),
                 )
+            }),
+        // ファラオ
+        card("2-1-108")
+            .field(|c| {
+                c.mount(
+                    0,
+                    To::OpponentsTrigger,
+                    |c, u| c.info(u).kind == Kind::Trigger,
+                    |c, u, from| {
+                        c.g.ban(u, Delta::new(Mod::Banned, 0.0).from(from));
+                        Ok(())
+                    },
+                )
+            })
+            .on_self(Block, |c| {
+                c.turn_bp(c.me, 2000.0)?;
+                Ok(())
+            }),
+        // 銀弾のエクソシスト
+        card("2-1-109")
+            .on_self(Drive, |c| {
+                let able = c.can_pick(Opponents) && !c.mine().hand.is_empty();
+                if c.choose(c.own(), true, able)? == 2 {
+                    let Player { hand, field, .. } = *c.mine();
+                    if let Some(card) = c.random_one(&hand) {
+                        c.delete(card)?;
+                    }
+                    if let Some(unit) = c.random_one(&field) {
+                        c.bounce(unit, Zone::Hand)?;
+                    }
+                    let target = c.pick(Opponents)?;
+                    c.delete(target)?;
+                }
+                Ok(())
+            })
+            .on(Trigger, |c| {
+                let deleted = c.mine().delete;
+                if !c.target_card().is_some_and(|u| c.is_mine(u)) {
+                    if let Some(card) = c.random_one(&deleted) {
+                        c.relocate(card, Zone::Hand)?;
+                    }
+                }
+                Ok(())
+            }),
+        // 光翼神ホルス
+        card("2-1-110")
+            .on_self(Drive, |c| {
+                c.grant(c.me, pass(3))?;
+                c.speed_move(c.me);
+                c.g.attack(c.me)
+            })
+            .on_self(Overclock, |c| {
+                let strongest = c.strongest(&c.theirs().field);
+                match c.random_one(&strongest) {
+                    Some(unit) => c.delete(unit),
+                    None => Ok(()),
+                }
             }),
         // フジツボの父
         card("2-1-111").on_self(Drive, |c| {
@@ -209,6 +556,27 @@ pub fn cards() -> Vec<Def> {
             }
             Ok(())
         }),
+        // 傀儡士エド
+        card("2-1-113")
+            .on_self(Drive, |c| {
+                let mages = c.my_trash(|i| i.kind == Kind::Unit && i.cost <= 3 && i.is(魔導士));
+                let able = c.room() > 0 && !mages.is_empty();
+                if c.choose(c.own(), able, true)? == 1 {
+                    if let Some(unit) = c.random_one(&mages) {
+                        c.summon(unit)?;
+                    }
+                    Ok(())
+                } else {
+                    c.clock(c.me, 2)
+                }
+            })
+            .on(TurnEnd, |c| {
+                let growing = c.allies(|g, u| g.lv(u) <= 2);
+                match c.random_one(&growing) {
+                    Some(target) if c.by_me() => c.clock(target, 2),
+                    _ => Ok(()),
+                }
+            }),
         // 書神トト
         card("2-1-114")
             .on_self(Drive, thoth)
@@ -352,6 +720,40 @@ pub fn cards() -> Vec<Def> {
                     沈黙効果耐性,
                 ] {
                     c.grant(target, kw(keyword).turn_end())?;
+                }
+                Ok(())
+            },
+        ),
+        // エクストリーム・サモン
+        card("2-1-134").react(
+            Drive,
+            |c| {
+                c.my_target()
+                    .is_some_and(|u| c.info(u).kind != Kind::Advanced)
+            },
+            |c| {
+                if let Some(target) = c.target() {
+                    let same = |g: &Game, u| g.card(u).catalog == g.card(target).catalog;
+                    let [trash, deck] =
+                        [c.mine().trash, c.mine().deck].map(|from| c.only(&from, same));
+                    let units: Cards = trash.into_iter().chain(deck).collect();
+                    for unit in c.random(&units, c.room().min(4)) {
+                        c.summon(unit)?;
+                    }
+                }
+                Ok(())
+            },
+        ),
+        // 二面性
+        card("2-1-141").react(
+            Drive,
+            |c| c.room() > 0 && c.my_target().is_some_and(|u| !kindred(c, u).is_empty()),
+            |c| {
+                if let Some(driven) = c.target() {
+                    let units = kindred(c, driven);
+                    if let Some(unit) = c.random_one(&units) {
+                        c.summon(unit)?;
+                    }
                 }
                 Ok(())
             },

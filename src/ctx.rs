@@ -42,8 +42,11 @@ pub enum To {
     Me,
     Owns,
     Opponents,
+    /// ターンプレイヤーのユニットから並ぶ
+    Both,
     OwnsHand,
     OpponentsHand,
+    OpponentsTrigger,
 }
 
 /// フィールド効果が与える補正の出所。`Delta::from` に渡す
@@ -134,6 +137,9 @@ impl Ctx<'_, '_> {
     }
     pub fn my_target(&self) -> Option<u8> {
         self.target().filter(|&u| self.is_mine(u))
+    }
+    pub fn their_target(&self) -> Option<u8> {
+        self.target().filter(|&u| !self.is_mine(u))
     }
     pub fn my_source(&self) -> Option<u8> {
         self.source().filter(|&u| self.is_mine(u))
@@ -282,6 +288,11 @@ impl Ctx<'_, '_> {
         self.random(from, 1).first().copied()
     }
 
+    pub fn random_keyword(&mut self, from: [Keyword; 3]) -> Keyword {
+        let order: List<u8, 3> = [0, 1, 2].into_iter().collect();
+        from[self.g.shuffled(order)[0] as usize]
+    }
+
     /// 0 以上 1 未満の乱数
     pub fn chance(&mut self) -> f64 {
         self.g.agent.random()
@@ -318,6 +329,27 @@ impl Ctx<'_, '_> {
     pub fn enemies(&self, filter: impl Fn(&Game, u8) -> bool) -> Cards {
         self.only(&self.theirs().field, filter)
     }
+    fn sift(&self, from: &[u8], filter: impl Fn(&Info) -> bool) -> Cards {
+        self.only(from, |g, c| filter(g.info(c)))
+    }
+    pub fn my_trash(&self, filter: impl Fn(&Info) -> bool) -> Cards {
+        self.sift(&self.mine().trash, filter)
+    }
+    pub fn my_deck(&self, filter: impl Fn(&Info) -> bool) -> Cards {
+        self.sift(&self.mine().deck, filter)
+    }
+    pub fn my_hand(&self, filter: impl Fn(&Info) -> bool) -> Cards {
+        self.sift(&self.mine().hand, filter)
+    }
+    /// 最も BP の高いユニット。同じ BP なら複数になる
+    pub fn strongest(&self, units: &[u8]) -> Cards {
+        let max = units.iter().map(|&u| self.bp(u)).fold(f32::MIN, f32::max);
+        self.only(units, |g, u| g.bp(u) == max)
+    }
+    /// 自分のフィールドの空き
+    pub fn room(&self) -> usize {
+        MAX_FIELD - self.mine().field.len()
+    }
     /// 相手の手札・フィールド・トリガーゾーン
     pub fn enemy_cards(&self) -> Cards {
         let theirs = self.theirs();
@@ -338,6 +370,18 @@ impl Ctx<'_, '_> {
 
     pub fn damage(&mut self, uid: u8, value: f32) -> Flow<bool> {
         self.g.damage(self.s, self.me, uid, value, Cause::Effect)
+    }
+    /// あとで見分けられるように番号をつけたダメージ。番号は `mount` のものと重ねない
+    pub fn marked_damage(&mut self, uid: u8, value: f32, code: u8) -> Flow<bool> {
+        let origin = (self.me, code);
+        self.g
+            .damage_from(self.s, origin, uid, value, Cause::Effect)
+    }
+    pub fn marked(&self, uid: u8, code: u8) -> bool {
+        let deltas = self.state.deltas(uid);
+        deltas
+            .iter()
+            .any(|d| d.effect == Mod::Damage && d.code == code)
     }
     pub fn destroy(&mut self, uid: u8) -> Flow {
         self.g.destroy(self.s, self.me, uid, Cause::Effect)
@@ -422,6 +466,21 @@ impl Ctx<'_, '_> {
     pub fn summon(&mut self, uid: u8) -> Flow<bool> {
         self.g.summon(self.s, self.me, uid, false)
     }
+    /// 新しいカードを作って自分のフィールドに【特殊召喚】する
+    pub fn call(&mut self, id: &str) -> Flow {
+        let unit = self.g.create(self.own(), id);
+        self.summon(unit)?;
+        Ok(())
+    }
+    /// 条件に合うカードをランダムに 1 枚、捨札から【特殊召喚】する
+    pub fn raise_dead(&mut self, filter: impl Fn(&Info) -> bool) -> Flow {
+        let targets = self.my_trash(filter);
+        let Some(unit) = self.random_one(&targets) else {
+            return Err(Stop::Thrown);
+        };
+        self.summon(unit)?;
+        Ok(())
+    }
     /// 【複製】して自分のフィールドに出す
     pub fn copy(&mut self, uid: u8) -> Flow<Option<u8>> {
         let own = self.own();
@@ -429,6 +488,15 @@ impl Ctx<'_, '_> {
     }
 
     // ---- 定型の効果 ----
+
+    /// ハンデス。相手の手札をランダムに破壊する
+    pub fn discard_theirs(&mut self, count: usize) -> Flow {
+        let hand = self.theirs().hand;
+        for card in self.random(&hand, count) {
+            self.destroy(card)?;
+        }
+        Ok(())
+    }
 
     /// 自分がカードを引く
     pub fn draw(&mut self, count: usize) {
@@ -443,7 +511,10 @@ impl Ctx<'_, '_> {
         Ok(self.fetch_card(filter)?.is_some())
     }
     pub fn fetch_card(&mut self, filter: impl Fn(&Info) -> bool) -> Flow<Option<u8>> {
-        let player = self.mine();
+        self.fetch_for(self.own(), filter)
+    }
+    pub fn fetch_for(&mut self, player: u8, filter: impl Fn(&Info) -> bool) -> Flow<Option<u8>> {
+        let player = self.player(player);
         if player.hand.len() >= MAX_HAND {
             return Ok(None);
         }
@@ -473,6 +544,21 @@ impl Ctx<'_, '_> {
         if self.mine().hand.len() < MAX_HAND {
             let uid = self.g.state.create(self.g.db, own, catalog);
             self.g.state.put(uid, Zone::Hand);
+        }
+    }
+
+    /// 条件に合うカードをランダムに 1 枚、捨札から手札に加える
+    pub fn salvage(&mut self, filter: impl Fn(&Info) -> bool) -> Flow {
+        self.gain(self.my_trash(filter))
+    }
+    /// 条件に合うカードをランダムに 1 枚、デッキから手札に加える
+    pub fn tutor(&mut self, filter: impl Fn(&Info) -> bool) -> Flow {
+        self.gain(self.my_deck(filter))
+    }
+    fn gain(&mut self, from: Cards) -> Flow {
+        match self.random_one(&from) {
+            Some(card) => self.relocate(card, Zone::Hand),
+            None => Ok(()),
         }
     }
 
@@ -553,6 +639,23 @@ impl Ctx<'_, '_> {
         self.my_turn() || self.count(self.own(), Species::武身) >= 4
     }
 
+    /// 【武身】の共通の能力。相手ターンの終わりに武身転生する
+    pub fn rebirth(&mut self) -> Flow {
+        if self.my_turn() {
+            Ok(())
+        } else {
+            self.reincarnate()
+        }
+    }
+    /// 【武身】のターン開始時の能力
+    pub fn when_ready(&mut self, ability: fn(&mut Self) -> Flow) -> Flow {
+        if self.blades_ready() {
+            ability(self)
+        } else {
+            Ok(())
+        }
+    }
+
     /// GREEN_COMBO: コスト `cost` 以上の緑のユニットかインターセプトを使用した
     pub fn green_combo(&self, cost: i32) -> bool {
         self.did(false, |i| {
@@ -576,8 +679,14 @@ impl Ctx<'_, '_> {
             To::Me => [self.me].into_iter().collect(),
             To::Owns => self.mine().field.into_iter().collect(),
             To::Opponents => self.theirs().field.into_iter().collect(),
+            To::Both => {
+                let turn = self.turn_player();
+                let first = self.player(turn).field.into_iter();
+                first.chain(self.player(1 - turn).field).collect()
+            }
             To::OwnsHand => self.mine().hand,
             To::OpponentsHand => self.theirs().hand,
+            To::OpponentsTrigger => self.theirs().trigger.into_iter().collect(),
         };
         for uid in targets {
             let ours = |d: &Delta| (d.source, d.code) == origin;

@@ -157,6 +157,18 @@ impl Game<'_> {
         value: f32,
         cause: Cause,
     ) -> Flow<bool> {
+        self.damage_from(stack, (source, NO_CODE), uid, value, cause)
+    }
+
+    pub fn damage_from(
+        &mut self,
+        stack: &mut Stack,
+        origin: (u8, u8),
+        uid: u8,
+        value: f32,
+        cause: Cause,
+    ) -> Flow<bool> {
+        let source = origin.0;
         if !self.state.on_field(uid) {
             return Err(Stop::Thrown);
         }
@@ -182,9 +194,7 @@ impl Game<'_> {
             self.state.card_mut(uid).bp += value;
             return Ok(false);
         }
-        let delta = Delta::new(Mod::Damage, value)
-            .turn_end()
-            .from((source, NO_CODE));
+        let delta = Delta::new(Mod::Damage, value).turn_end().from(origin);
         self.state.push_delta(uid, delta);
         let child = self.child(stack, Event::Damage, from, to);
         (child.cause, child.value) = (cause, value);

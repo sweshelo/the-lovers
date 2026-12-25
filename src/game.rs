@@ -164,6 +164,10 @@ impl<'a> Game<'a> {
             .any(|d| d.effect == Mod::Banned)
     }
 
+    fn triggers(&self) -> usize {
+        self.state.players.iter().map(|p| p.trigger.len()).sum()
+    }
+
     pub fn evaluate(&self, formula: Formula, uid: u8) -> f32 {
         let owner = self.player(self.owner(uid));
         match formula {
@@ -174,6 +178,10 @@ impl<'a> Game<'a> {
             Formula::Allies(species, each) => {
                 self.count(self.owner(uid), species) as f32 * each as f32
             }
+            Formula::EitherX1000(a, b) => {
+                let either = |c: &&u8| self.is(**c, a) || self.is(**c, b);
+                owner.field.iter().filter(either).count() as f32 * 1000.0
+            }
             Formula::TrashColor(color) => {
                 let same = |c: &&u8| self.info(**c).color == color;
                 -(owner.trash.iter().filter(same).count() as f32)
@@ -181,10 +189,11 @@ impl<'a> Game<'a> {
             Formula::TrashSpecies(species) => {
                 -(owner.trash.iter().filter(|&&c| self.is(c, species)).count() as f32)
             }
-            Formula::Triggers => {
-                let [a, b] = &self.state.players;
-                -((a.trigger.len() + b.trigger.len()) as f32)
-            }
+            Formula::Triggers => -(self.triggers() as f32),
+            Formula::TriggersX1000 => self.triggers() as f32 * 1000.0,
+            Formula::Resting => -(self.units().iter().filter(|&&u| !self.active(u)).count() as f32),
+            Formula::Hand => -(owner.hand.len() as f32),
+            Formula::Deleted => -(owner.delete.len() as f32),
             Formula::Silenced => {
                 let silenced = |u: &&u8| self.has(**u, Keyword::沈黙);
                 -(self.units().iter().filter(silenced).count() as f32)
@@ -455,7 +464,7 @@ impl<'a> Game<'a> {
 
         let mut blocker = None;
         match self.engage(attacker, &mut blocker) {
-            Ok(true) | Err(Stop::Thrown) => {}
+            Ok(true) | Err(Stop::Thrown | Stop::Parried) => {}
             Ok(false) => {
                 self.state.card_mut(attacker).active = false;
                 return Ok(());
@@ -710,7 +719,7 @@ impl<'a> Game<'a> {
                 }
             }
             let discount = self.mitigation(index, uid).is_some() as i32;
-            if !info.body() || self.banned(uid) || self.cost(uid) - discount > player.cp {
+            if !info.unit() || self.banned(uid) || self.cost(uid) - discount > player.cp {
                 continue;
             }
             if info.kind == Kind::Advanced {

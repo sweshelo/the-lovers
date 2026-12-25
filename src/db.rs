@@ -28,7 +28,7 @@ macro_rules! species {
         #[derive(Clone, Copy, PartialEq, Eq, Debug)]
         #[repr(u8)]
         pub enum Species { $($name,)* }
-        const SPECIES: &[&str] = &[$(stringify!($name),)*];
+        const SPECIES: &[(&str, Species)] = &[$((stringify!($name), Species::$name),)*];
     };
 }
 species! {
@@ -116,6 +116,8 @@ pub struct Info {
     pub ported: bool,
     /// 種族のビット集合
     pub species: u32,
+    /// カタログに書かれた順の種族
+    pub species_order: Vec<Species>,
     /// 反応しうるイベントのビット集合。関数表を引く前にこれで弾く
     pub reacts: u32,
     pub on_self: [Option<On>; EVENTS],
@@ -219,6 +221,7 @@ fn parse_line(line: &str, defs: &HashMap<&str, Def>) -> Info {
         jeanne: f[13] == "戦女神ジャンヌダルク",
         ported: effect == "-",
         species: 0,
+        species_order: Vec::new(),
         reacts: 0,
         on_self: [None; EVENTS],
         on: [None; EVENTS],
@@ -229,8 +232,9 @@ fn parse_line(line: &str, defs: &HashMap<&str, Def>) -> Info {
         usable: None,
     };
     for name in f[14].split(',').filter(|s| !s.is_empty()) {
-        let index = SPECIES.iter().position(|s| *s == name).unwrap();
-        info.species |= 1 << index;
+        let (_, species) = *SPECIES.iter().find(|(s, _)| *s == name).unwrap();
+        info.species |= 1 << species as u8;
+        info.species_order.push(species);
     }
     if let Some(def) = defs.get(effect) {
         info.ported = true;

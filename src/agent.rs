@@ -11,6 +11,8 @@ pub enum Stop {
     GameOver,
     /// TS 版が例外を投げる状況。効果の途中で打ち切り、呼び出し元の catch 相当の場所で握りつぶす
     Thrown,
+    /// 残りの戦闘前の処理をすべて打ち切って、戦闘の結果に進む
+    Parried,
 }
 
 pub type Flow<T = ()> = Result<T, Stop>;
