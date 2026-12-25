@@ -22,11 +22,11 @@ pub(crate) mod prelude {
     pub use crate::ctx::{kw, pass, unblockable, Ctx, To};
     pub use crate::db::Species::*;
     pub use crate::db::{card, Def, Kind, BLUE, GREEN, PURPLE, RED, YELLOW};
-    pub use crate::game::Ref;
+    pub use crate::game::{Game, Ref};
     pub use crate::state::Event::*;
     pub use crate::state::Keyword::*;
-    pub use crate::state::Zone;
-    pub use crate::state::{Delta, Formula, Mod, MAX_FIELD, MAX_HAND, MAX_LIFE};
+    pub use crate::state::{Cards, Delta, Event, Formula, Mod, Player, Zone};
+    pub use crate::state::{MAX_FIELD, MAX_HAND, MAX_LIFE, MAX_TRIGGER};
 }
 
 pub fn all() -> Vec<Def> {

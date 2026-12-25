@@ -1,7 +1,32 @@
 use super::prelude::*;
 
+fn calamity(c: &mut Ctx) -> Flow {
+    for unit in c.units() {
+        c.turn_bp(unit, 2000.0)?;
+    }
+    if !c.my_turn() {
+        c.cp(c.own(), 1);
+    }
+    Ok(())
+}
+
 pub fn cards() -> Vec<Def> {
     vec![
+        // デビルウィンナー
+        card("1-1-001").on_self(Drive, |c| {
+            c.fetch(|i| i.body() && i.color == RED)?;
+            Ok(())
+        }),
+        // 風紀委員マコ
+        card("1-1-003").on_self(Drive, |c| {
+            let second = c.mine().cp >= 1;
+            if c.choose(c.own(), true, second)? == 2 {
+                c.cp(c.own(), -1);
+                c.speed_move(c.me);
+            }
+            c.fetch(|i| i.is(悪魔))?;
+            Ok(())
+        }),
         // カパエル
         card("1-1-007").on_self(Drive, |c| {
             c.fetch(|i| i.body() && i.color == YELLOW)?;
@@ -37,6 +62,32 @@ pub fn cards() -> Vec<Def> {
                     |c, u| c.is(u, 天使) && c.mine().life <= 6,
                     |c, u, from| c.grant(u, kw(加護).from(from)),
                 )
+            }),
+        // ダークテイマー
+        card("1-1-012").on_self(Drive, |c| {
+            if c.can_pick(OwnsAny) {
+                let target = c.pick(OwnsAny)?;
+                c.destroy(target)?;
+                c.cp(c.own(), 2);
+            }
+            Ok(())
+        }),
+        // 卑弥呼
+        card("1-1-017")
+            .on_self(Drive, |c| {
+                c.fetch(|i| i.kind == Kind::Intercept)?;
+                Ok(())
+            })
+            .on(Break, |c| match c.my_target() {
+                Some(target) if target != c.me => calamity(c),
+                _ => Ok(()),
+            })
+            .on_self(Break, |c| {
+                if c.can_pick(Opponents) {
+                    let target = c.pick(Opponents)?;
+                    c.destroy(target)?;
+                }
+                calamity(c)
             }),
         // ブロックナイト
         card("1-1-018").on_self(Drive, |c| {
@@ -79,6 +130,30 @@ pub fn cards() -> Vec<Def> {
                 |c| c.my_source().is_some_and(|u| c.is(u, 天使)),
                 |c| c.fetch_two_colors(天使),
             ),
+        // ギャウルス
+        card("1-1-054")
+            .on_self(Drive, |c| {
+                c.fetch(|i| i.is(ドラゴン))?;
+                Ok(())
+            })
+            .on_self(Break, |c| {
+                let hand = c.mine().hand;
+                let targets = c.only(&hand, |g, u| g.info(u).unit() && g.is(u, ドラゴン));
+                if let Some(card) = c.random_one(&targets) {
+                    c.cost(card, -1);
+                }
+                Ok(())
+            }),
+        // 暗黒街の武器商人
+        card("1-1-058").react(
+            TurnEnd,
+            |c| c.my_turn(),
+            |c| {
+                c.draw(1);
+                c.cp(c.own(), 1);
+                Ok(())
+            },
+        ),
         // 世界樹の恵み
         card("1-1-060")
             .react(
@@ -98,6 +173,19 @@ pub fn cards() -> Vec<Def> {
                     Ok(())
                 },
             ),
+        // ヘラクレス
+        card("1-1-086")
+            .on_self(Drive, |c| c.give(c.me, 不屈))
+            .on(TurnStart, |c| {
+                if c.by_me() {
+                    c.base_bp(c.me, 1000.0)?;
+                }
+                Ok(())
+            })
+            .on_self(Block, |c| {
+                c.cp(c.opp(), -3);
+                Ok(())
+            }),
         // 無限の魔法石
         card("1-1-090").react(
             Drive,

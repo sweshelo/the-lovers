@@ -17,6 +17,15 @@ pub enum Ref {
     Card(u8),
 }
 
+impl Ref {
+    pub fn card(self) -> Option<u8> {
+        match self {
+            Ref::Card(uid) => Some(uid),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Cause {
     None,
@@ -162,6 +171,24 @@ impl<'a> Game<'a> {
             Formula::RoundX1000 => self.round() as f32 * 1000.0,
             Formula::LostLifeX1000 => (MAX_LIFE - owner.life) as f32 * 1000.0,
             Formula::FieldX500 => owner.field.len() as f32 * 500.0,
+            Formula::Allies(species, each) => {
+                self.count(self.owner(uid), species) as f32 * each as f32
+            }
+            Formula::TrashColor(color) => {
+                let same = |c: &&u8| self.info(**c).color == color;
+                -(owner.trash.iter().filter(same).count() as f32)
+            }
+            Formula::TrashSpecies(species) => {
+                -(owner.trash.iter().filter(|&&c| self.is(c, species)).count() as f32)
+            }
+            Formula::Triggers => {
+                let [a, b] = &self.state.players;
+                -((a.trigger.len() + b.trigger.len()) as f32)
+            }
+            Formula::Silenced => {
+                let silenced = |u: &&u8| self.has(**u, Keyword::沈黙);
+                -(self.units().iter().filter(silenced).count() as f32)
+            }
         }
     }
 

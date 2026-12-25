@@ -3,7 +3,7 @@
 //! 命令の「効果元」は常に処理中のカード（`me`）になる。
 
 use crate::agent::{Ask, Cards, Flow, Stop};
-use crate::db::{Info, Kind, Species};
+use crate::db::{Info, Kind, Species, COLORLESS};
 use crate::game::{Cause, Game, Ref, Stack};
 use crate::list::List;
 use crate::state::*;
@@ -31,6 +31,9 @@ pub enum Who {
     /// 持ち主だけを見る関数フィルタ
     OwnsAny,
     OpponentsAny,
+    /// TS 版の 'all' と、持ち主を問わない関数フィルタ
+    All,
+    Anyone,
 }
 
 /// フィールド効果の対象
@@ -67,13 +70,14 @@ fn within(g: &Game, who: Who, player: u8, uid: u8) -> bool {
     match who {
         Who::Owns | Who::OwnsAny => g.owner(uid) == player,
         Who::Opponents | Who::OpponentsAny => g.owner(uid) != player,
+        Who::All | Who::Anyone => true,
     }
 }
 
 impl Game<'_> {
     /// `player` が選べるユニットがあるか
     pub fn selectable(&self, player: u8, who: Who, filter: impl Fn(&Game, u8) -> bool) -> bool {
-        let loose = matches!(who, Who::OwnsAny | Who::OpponentsAny);
+        let loose = matches!(who, Who::OwnsAny | Who::OpponentsAny | Who::Anyone);
         self.units().iter().any(|&u| {
             !self.has(u, Keyword::加護)
                 && within(self, who, player, u)
@@ -137,6 +141,20 @@ impl Ctx<'_, '_> {
     /// 戦闘中の自分のユニット
     pub fn my_fighter(&self) -> Option<u8> {
         self.my_source().or(self.my_target())
+    }
+    /// 自分のプレイヤーが攻撃された・ゲージが変わったなど
+    pub fn on_me(&self) -> bool {
+        self.s.target == Ref::Player(self.own())
+    }
+    /// イベントの対象になったカード（ユニットに限らない）
+    pub fn target_card(&self) -> Option<u8> {
+        self.s.target.card()
+    }
+    pub fn source_card(&self) -> Option<u8> {
+        self.s.source.card()
+    }
+    pub fn by_effect(&self) -> bool {
+        self.s.cause == Cause::Effect
     }
     pub fn broken_by_effect(&self) -> bool {
         matches!(self.s.cause, Cause::Damage | Cause::Effect)
@@ -217,12 +235,23 @@ impl Ctx<'_, '_> {
 
     /// 自分のデッキ全体から選ぶ。選んだあとデッキはシャッフルされる
     pub fn search(&mut self) -> Flow<u8> {
+        Ok(self.search_n(1)?[0])
+    }
+    pub fn search_n(&mut self, count: usize) -> Flow<Cards> {
         let own = self.own();
         let deck = self.player(own).deck;
-        let answer = self.g.ask(Ask::Card, own, &deck, 1, false)?;
-        let deck = self.g.shuffled(deck);
+        let answer = self.g.ask(Ask::Card, own, &deck, count, false)?;
+        let chosen: Cards = deck.into_iter().filter(|c| answer.contains(c)).collect();
+        self.shuffle_deck();
+        if chosen.is_empty() {
+            return Err(Stop::Thrown);
+        }
+        Ok(chosen)
+    }
+    pub fn shuffle_deck(&mut self) {
+        let own = self.own();
+        let deck = self.g.shuffled(self.player(own).deck);
         self.g.player_mut(own).deck = deck;
-        answer.first().copied().ok_or(Stop::Thrown)
     }
 
     /// EffectHelper.choice。選べるものがなければ 0、1 つだけなら尋ねずにその番号を返す
@@ -253,10 +282,56 @@ impl Ctx<'_, '_> {
         self.random(from, 1).first().copied()
     }
 
+    /// 0 以上 1 未満の乱数
+    pub fn chance(&mut self) -> f64 {
+        self.g.agent.random()
+    }
+
     /// 条件に合うカードだけを取り出す
     pub fn only(&self, from: &[u8], filter: impl Fn(&Game, u8) -> bool) -> Cards {
         let from = from.iter().copied();
         from.filter(|&c| filter(self, c)).collect()
+    }
+
+    // ---- 盤面 ----
+
+    /// 自分のフィールドのユニットの属性の数。無属性は `colorless` のときだけ数える
+    pub fn colors(&self, colorless: bool) -> usize {
+        let field = self.mine().field.into_iter();
+        let bits = field.fold(0u8, |bits, u| bits | 1 << self.info(u).color);
+        let hidden = if colorless { 0 } else { 1 << COLORLESS };
+        (bits & !hidden).count_ones() as usize
+    }
+    pub fn has_color(&self, color: u8) -> bool {
+        let field = &self.mine().field;
+        field.iter().any(|&u| self.info(u).color == color)
+    }
+    /// 自分のフィールドに、その名前のユニットがいる
+    pub fn has_unit(&self, title: &str) -> bool {
+        let field = &self.mine().field;
+        field.iter().any(|&u| self.info(u).title == title)
+    }
+    /// 自分のフィールドのユニットのうち、条件に合うもの
+    pub fn allies(&self, filter: impl Fn(&Game, u8) -> bool) -> Cards {
+        self.only(&self.mine().field, filter)
+    }
+    pub fn enemies(&self, filter: impl Fn(&Game, u8) -> bool) -> Cards {
+        self.only(&self.theirs().field, filter)
+    }
+    /// 相手の手札・フィールド・トリガーゾーン
+    pub fn enemy_cards(&self) -> Cards {
+        let theirs = self.theirs();
+        let cards = theirs.hand.into_iter().chain(theirs.field);
+        cards.chain(theirs.trigger).collect()
+    }
+    /// EffectHelper.exceptSelf。ターンプレイヤーのユニットから並ぶ
+    pub fn others(&self) -> Cards {
+        let turn = self.turn_player();
+        let first = self.player(turn).field.into_iter();
+        first
+            .chain(self.player(1 - turn).field)
+            .filter(|&u| u != self.me)
+            .collect()
     }
 
     // ---- 命令 ----
@@ -302,6 +377,17 @@ impl Ctx<'_, '_> {
     pub fn field_cost(&mut self, uid: u8, value: i32, from: Origin) {
         let delta = Delta::new(Mod::Cost, value as f32).from(from);
         self.g.state.push_delta(uid, delta);
+    }
+    /// 手札やトリガーゾーンのカードのレベルを、イベントを起こさずに上げる
+    pub fn raise(&mut self, uid: u8, value: i8) {
+        let card = self.g.state.card_mut(uid);
+        card.lv = (card.lv + value).min(3);
+    }
+    /// カードのコストを増減する
+    pub fn cost(&mut self, uid: u8, value: i32) {
+        self.g
+            .state
+            .push_delta(uid, Delta::new(Mod::Cost, value as f32));
     }
     /// 期限のないキーワード能力を与える
     pub fn give(&mut self, uid: u8, keyword: Keyword) -> Flow {
@@ -354,16 +440,40 @@ impl Ctx<'_, '_> {
 
     /// EffectTemplate.reinforcements。条件に合うカードをデッキの上から探して引く
     pub fn fetch(&mut self, filter: impl Fn(&Info) -> bool) -> Flow<bool> {
+        Ok(self.fetch_card(filter)?.is_some())
+    }
+    pub fn fetch_card(&mut self, filter: impl Fn(&Info) -> bool) -> Flow<Option<u8>> {
         let player = self.mine();
         if player.hand.len() >= MAX_HAND {
-            return Ok(false);
+            return Ok(None);
         }
         let deck = player.deck.iter().copied();
         let Some(uid) = deck.into_iter().find(|&c| filter(self.info(c))) else {
-            return Ok(false);
+            return Ok(None);
         };
         self.relocate(uid, Zone::Hand)?;
-        Ok(true)
+        Ok(Some(uid))
+    }
+    /// Effect.make。新しいカードを自分の手札に作る
+    pub fn make(&mut self, id: &str) {
+        let catalog = self.db.find(id).expect("カタログにないカード");
+        self.make_catalog(catalog);
+    }
+    /// 【species】を持つすべてのカードからランダムに選んで手札に作る
+    pub fn make_random(&mut self, species: Species, count: usize) {
+        let pool = &self.db.members[species as usize];
+        let list: List<u16, 160> = pool.iter().copied().collect();
+        let mut list = self.g.shuffled(list);
+        list.truncate(count);
+        list.into_iter()
+            .for_each(|catalog| self.make_catalog(catalog));
+    }
+    fn make_catalog(&mut self, catalog: u16) {
+        let own = self.own();
+        if self.mine().hand.len() < MAX_HAND {
+            let uid = self.g.state.create(self.g.db, own, catalog);
+            self.g.state.put(uid, Zone::Hand);
+        }
     }
 
     /// 属性の異なる【species】を 2 枚引く

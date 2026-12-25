@@ -1,7 +1,7 @@
 //! 盤面。ポインタもヒープも持たない固定長データなので、`clone()` は単なる memcpy になる。
 
 pub use crate::agent::Cards;
-use crate::db::Db;
+use crate::db::{Db, Species};
 pub use crate::list::List;
 
 /// カードの置き場の数。複製・作成・山札の作り直しで生まれるカードもここに入る
@@ -10,6 +10,8 @@ pub const CARDS: usize = 240;
 const SLOTS: usize = 48;
 const DELTAS: usize = 24;
 pub const NONE: u8 = u8::MAX;
+/// `Ctx::mount` の番号と重ならない、フィールド効果ではない補正の番号
+pub const NO_CODE: u8 = u8::MAX;
 
 pub const MAX_LIFE: i32 = 8;
 pub const MAX_HAND: usize = 7;
@@ -133,7 +135,6 @@ pub const KEYWORDS: [Keyword; 25] = {
 
 /// 状況に応じて変わる数値。TS 版ではクロージャだが、盤面を複製できるよう列挙にする
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(u8)]
 pub enum Formula {
     /// ラウンド数
     Round,
@@ -143,6 +144,16 @@ pub enum Formula {
     LostLifeX1000,
     /// 自分のフィールドのユニット数 × 500
     FieldX500,
+    /// 自分のフィールドの【種族】の数 × 係数
+    Allies(Species, i16),
+    /// 自分の捨札にあるその属性のカードの数 × -1
+    TrashColor(u8),
+    /// 自分の捨札の【種族】の数 × -1
+    TrashSpecies(Species),
+    /// 両者のトリガーゾーンのカードの数 × -1
+    Triggers,
+    /// 両者のフィールドの【沈黙】を持つユニットの数 × -1
+    Silenced,
 }
 
 /// 次元干渉でブロックできない相手
@@ -217,6 +228,24 @@ impl Delta {
     }
 }
 
+/// 発生源も期限も同じ補正を 1 つにまとめる。まとめても合計値と消える時期は変わらない
+fn compact(list: &mut List<Delta, DELTAS>) {
+    let mut merged: List<Delta, DELTAS> = List::default();
+    for delta in *list {
+        let same = |d: &&mut Delta| {
+            let value = d.value;
+            **d == Delta { value, ..delta }
+        };
+        let additive = matches!(delta.effect, Mod::Bp | Mod::Damage | Mod::Cost);
+        match merged.iter_mut().find(same) {
+            Some(kept) if additive => kept.value += delta.value,
+            Some(kept) if kept.value == delta.value => {}
+            _ => merged.push(delta),
+        }
+    }
+    *list = merged;
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct Card {
     pub catalog: u16,
@@ -243,6 +272,8 @@ pub struct Player {
     pub cp: i32,
     pub gauge: f32,
     pub purple: i32,
+    /// 紫ゲージが一度でも増減した（TS 版で undefined でなくなった）
+    pub purple_seen: bool,
     pub deck: Cards,
     pub trash: Cards,
     pub delete: Cards,
@@ -426,9 +457,9 @@ impl State {
             slot => slot,
         };
         let list = &mut self.deltas[slot as usize];
-        // 同じキーワードを重ねて得ても効果は変わらないので、溢れるときだけ省く
-        if list.is_full() && list.contains(&delta) {
-            return;
+        if list.is_full() {
+            compact(list);
+            assert!(!list.is_full(), "1 枚のカードが持てる補正の数を超えた");
         }
         list.push(delta);
     }
@@ -522,5 +553,29 @@ impl State {
             Zone::Delete => player.delete.push(uid),
             Zone::Called => player.called.push(uid),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_keeps_totals() {
+        let damage = |source| {
+            Delta::new(Mod::Damage, 1000.0)
+                .turn_end()
+                .from((source, NO_CODE))
+        };
+        let keyword = Delta::new(Mod::Keyword(Keyword::加護), 0.0);
+        let mut list: List<Delta, DELTAS> = List::default();
+        for source in [1, 2, 1, 1, 2] {
+            list.push(damage(source));
+        }
+        list.push(keyword);
+        list.push(keyword);
+        compact(&mut list);
+        let values: Vec<f32> = list.iter().map(|d| d.value).collect();
+        assert_eq!(values, [3000.0, 2000.0, 0.0]);
     }
 }

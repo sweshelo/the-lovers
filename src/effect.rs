@@ -182,7 +182,9 @@ impl Game<'_> {
             self.state.card_mut(uid).bp += value;
             return Ok(false);
         }
-        let delta = Delta::new(Mod::Damage, value).turn_end().from((source, 0));
+        let delta = Delta::new(Mod::Damage, value)
+            .turn_end()
+            .from((source, NO_CODE));
         self.state.push_delta(uid, delta);
         let child = self.child(stack, Event::Damage, from, to);
         (child.cause, child.value) = (cause, value);
@@ -282,6 +284,7 @@ impl Game<'_> {
         if value == 0 {
             return;
         }
+        self.player_mut(player).purple_seen = true;
         let purple = &mut self.player_mut(player).purple;
         *purple = (*purple + value).clamp(0, 5);
         let to = Ref::Player(player);

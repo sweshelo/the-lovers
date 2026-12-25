@@ -1,7 +1,6 @@
 //! ジョーカー。全 47 種。`usable` が TS 版の `checkJoker` にあたる。
 
 use super::prelude::*;
-use crate::game::Game;
 
 fn hand_has_room(g: &Game, me: u8) -> bool {
     g.player(g.owner(me)).hand.len() < MAX_HAND
@@ -63,7 +62,7 @@ pub fn cards() -> Vec<Def> {
             .on_self(Joker, |c| {
                 for _ in 0..3 {
                     if let Some(card) = c.g.draw(c.own()) {
-                        c.g.state.push_delta(card, Delta::new(Mod::Cost, -1.0));
+                        c.cost(card, -1);
                     }
                 }
                 Ok(())

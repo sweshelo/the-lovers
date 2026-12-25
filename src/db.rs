@@ -114,7 +114,8 @@ pub struct Info {
     pub jeanne: bool,
     /// 効果が移植済み（または効果を持たない）
     pub ported: bool,
-    species: u32,
+    /// 種族のビット集合
+    pub species: u32,
     /// 反応しうるイベントのビット集合。関数表を引く前にこれで弾く
     pub reacts: u32,
     pub on_self: [Option<On>; EVENTS],
@@ -153,6 +154,8 @@ impl Info {
 
 pub struct Db {
     pub cards: Vec<Info>,
+    /// 種族ごとの、カタログ順のカード
+    pub members: Vec<Vec<u16>>,
     ids: HashMap<String, u16>,
 }
 
@@ -172,7 +175,16 @@ impl Db {
             .enumerate()
             .map(|(i, c)| (c.id.clone(), i as u16))
             .collect();
-        Self { cards, ids }
+        let members = |species: usize| {
+            let ids = 0..cards.len() as u16;
+            ids.filter(|&i| cards[i as usize].species & (1 << species) != 0)
+                .collect()
+        };
+        Self {
+            members: (0..SPECIES.len()).map(members).collect(),
+            cards,
+            ids,
+        }
     }
 
     pub fn find(&self, id: &str) -> Option<u16> {
