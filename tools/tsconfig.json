@@ -1,0 +1,7 @@
+{
+  "extends": "../../the-fool/tsconfig.json",
+  "compilerOptions": {
+    "paths": { "@/*": ["../../the-fool/src/*"] }
+  },
+  "include": ["*.ts"]
+}
